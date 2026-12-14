@@ -1,0 +1,24 @@
+{
+  "frozen_at": "2026-12-13",
+  "corpus_sha256": "bd31dfa3befb412516a158167da40cf2100a4d1c82c7f12ea408bc9c94a696f9",
+  "files": {
+    "retrieval.jsonl": "32764431bf208ce3322155805fc0e6ae268b55c18d6040441b53f7240309373d",
+    "generation.jsonl": "7fdef23a577826fd04c0f32c0ecbe803420fd3ed5886575091af1eb254070311"
+  },
+  "retrieval_settings": {
+    "k": 5,
+    "weights": [
+      0,
+      0.3
+    ],
+    "bm25_k1": 1.5,
+    "bm25_b": 0.75
+  },
+  "generation_settings": {
+    "cases": 10,
+    "repeats": 1,
+    "comparison": "no-RAG gpt-4.1-mini versus RAG draft same model; production gpt-4.1 review additionally",
+    "scoring": "technical source comparison by Codex, no clinical reviewer"
+  },
+  "limitations": "new question wording, same corpus and overlapping topics; translations and labels authored by same agent before results; not source-disjoint; no tuning after test"
+}

@@ -2,7 +2,8 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from app.core.config import get_settings
-from app.modules.auth import models  # noqa: F401
+from app.modules.auth import models as auth_models  # noqa: F401
+from app.modules.chat import models as chat_models  # noqa: F401
 from app.modules.knowledge.models import Base
 
 if context.is_offline_mode():

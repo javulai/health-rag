@@ -1,14 +1,13 @@
-import time
-from uuid import UUID
+"""Ownership checks, idempotent lookup and atomic chat persistence."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+import time
+
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.db.session import session_factory
-from app.modules.auth.local import current_user
-from app.modules.auth.models import Conversation, Message, User
-
-router = APIRouter(prefix="/api/conversations")
+from app.modules.auth.models import User
+from app.modules.chat.models import Conversation, Message
 
 
 def owner(session, username):
@@ -85,48 +84,3 @@ def save_turn(username, conversation_id, request_id, question, result):
             ]
         )
         return {**result, "conversation_id": str(conv.id)}
-
-
-@router.get("")
-def conversations(
-    response: Response, username: str = Depends(current_user), offset: int = Query(0, ge=0)
-):
-    response.headers["Cache-Control"] = "no-store"
-    with session_factory()() as session:
-        user = owner(session, username)
-        rows = session.scalars(
-            select(Conversation)
-            .where(Conversation.user_id == user.id)
-            .order_by(Conversation.updated_at.desc(), Conversation.id)
-            .offset(offset)
-            .limit(50)
-        ).all()
-        return [{"id": str(c.id), "title": c.title, "updated_at": c.updated_at} for c in rows]
-
-
-@router.get("/{conversation_id}")
-def messages(
-    conversation_id: UUID,
-    response: Response,
-    username: str = Depends(current_user),
-    offset: int = Query(0, ge=0),
-):
-    response.headers["Cache-Control"] = "no-store"
-    with session_factory()() as session:
-        user = owner(session, username)
-        conv = owned(session, user, conversation_id)
-        rows = session.scalars(
-            select(Message)
-            .where(Message.conversation_id == conv.id)
-            .order_by(Message.created_at, Message.id)
-            .offset(offset)
-            .limit(100)
-        ).all()
-        return {
-            "id": str(conv.id),
-            "title": conv.title,
-            "messages": [
-                {"id": str(m.id), "role": m.role, "content": m.content, "sources": m.sources}
-                for m in rows
-            ],
-        }

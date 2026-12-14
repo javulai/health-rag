@@ -21,8 +21,9 @@ def client(monkeypatch):
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
 
-    from app.modules.auth import history
-    from app.modules.auth.models import AuthSession, Conversation, Message, User
+    from app.modules.auth.models import AuthSession, User
+    from app.modules.chat import service as history
+    from app.modules.chat.models import Conversation, Message
 
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
@@ -34,12 +35,16 @@ def client(monkeypatch):
         session.add(User(username="thesis", password_hash=settings.login_password_hash))
     monkeypatch.setattr(local, "session_factory", lambda: factory)
     monkeypatch.setattr(history, "session_factory", lambda: factory)
-    local.attempts.clear()
+    from app.api import conversations
+    from app.core.rate_limit import SlidingWindowLimiter
+    from app.modules.auth import rate_limit
+
+    monkeypatch.setattr(rate_limit, "limiter", SlidingWindowLimiter())
+    monkeypatch.setattr(conversations, "session_factory", lambda: factory)
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
 
-    local.attempts.clear()
     engine.dispose()
 
 
@@ -345,3 +350,103 @@ def test_sentences_require_their_own_evidence():
     assert value.answer == "Нэгдүгээр баримт [1]\nХоёрдугаар баримт [2]"
     with pytest.raises(ValueError):
         validate_answer(value, [{"title": "only one source"}])
+
+
+def test_blocked_account_does_not_block_another_login_or_registration(client):
+    for _ in range(10):
+        assert (
+            client.post(
+                "/api/auth/login", json={"username": "missing", "password": "bad"}, headers=HEADERS
+            ).status_code
+            == 401
+        )
+    blocked = client.post(
+        "/api/auth/login", json={"username": "missing", "password": "bad"}, headers=HEADERS
+    )
+    assert blocked.status_code == 429
+    assert 1 <= int(blocked.headers["Retry-After"]) <= 60
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"username": "thesis", "password": "test-password-123"},
+            headers=HEADERS,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/auth/register",
+            json={"username": "new-account", "password": "test-password-123"},
+            headers=HEADERS,
+        ).status_code
+        == 201
+    )
+
+
+def test_busy_chat_is_rejected_and_capacity_is_released(client, monkeypatch):
+    import importlib
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    module = importlib.import_module("app.api.chat")
+    monkeypatch.setattr(module, "gate", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(
+        module, "get_settings", lambda: Settings(_env_file=None, openai_api_key="test")
+    )
+    monkeypatch.setattr(module, "embedder", lambda: None)
+    monkeypatch.setattr(module, "search", lambda *a: [])
+    monkeypatch.setattr(module, "previous", lambda *a: None)
+    monkeypatch.setattr(module, "save_turn", lambda *a: a[-1])
+    app.dependency_overrides[local.current_user] = lambda: "test-user"
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def slow_generation(*args):
+        calls.append(1)
+        started.set()
+        assert release.wait(5)
+        return {"answer": "test", "sources": []}
+
+    monkeypatch.setattr(module, "generate", slow_generation)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(client.post, "/api/chat", json={"question": "first"}, headers=HEADERS)
+        try:
+            assert started.wait(5)
+            blocked = client.post("/api/chat", json={"question": "second"}, headers=HEADERS)
+            assert blocked.status_code == 429
+            assert blocked.headers["Retry-After"] == "2"
+            assert len(calls) == 1
+        finally:
+            release.set()
+        assert first.result(timeout=5).status_code == 200
+    assert client.post("/api/chat", json={"question": "third"}, headers=HEADERS).status_code == 200
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("failure", ["validation", "timeout"])
+def test_chat_failure_releases_admission_slot(client, monkeypatch, failure):
+    import importlib
+    import threading
+
+    import httpx
+
+    module = importlib.import_module("app.api.chat")
+    monkeypatch.setattr(module, "gate", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(
+        module, "get_settings", lambda: Settings(_env_file=None, openai_api_key="test")
+    )
+    monkeypatch.setattr(module, "embedder", lambda: None)
+    monkeypatch.setattr(module, "search", lambda *a: [])
+    monkeypatch.setattr(module, "previous", lambda *a: None)
+    monkeypatch.setattr(module, "save_turn", lambda *a: a[-1])
+    app.dependency_overrides[local.current_user] = lambda: "test-user"
+
+    def fail(*args):
+        raise ValueError("invalid") if failure == "validation" else httpx.ReadTimeout("timeout")
+
+    monkeypatch.setattr(module, "generate", fail)
+    assert client.post("/api/chat", json={"question": "first"}, headers=HEADERS).status_code == (
+        422 if failure == "validation" else 504
+    )
+    monkeypatch.setattr(module, "generate", lambda *a: {"answer": "test", "sources": []})
+    assert client.post("/api/chat", json={"question": "second"}, headers=HEADERS).status_code == 200

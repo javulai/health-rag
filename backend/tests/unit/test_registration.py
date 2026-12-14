@@ -86,3 +86,46 @@ def test_google_wrong_nonce_and_bad_token(google_client, monkeypatch):
 
     monkeypatch.setattr(google, "verify_token", invalid)
     assert client.post("/api/auth/google/login", json=body, headers=HEADERS).status_code == 401
+
+
+def test_google_account_quota_survives_new_nonce_but_does_not_block_other_users(
+    google_client, monkeypatch
+):
+    from app.modules.auth.rate_limit import throttle
+
+    client = google_client
+    for _ in range(10):
+        throttle("google-account", "stable-google-id")
+    claims = claims_for(client)
+    monkeypatch.setattr(google, "verify_token", lambda *a: claims)
+    result = client.post("/api/auth/google/login", json={"credential": "mock"}, headers=HEADERS)
+    assert result.status_code == 429
+    assert "Retry-After" in result.headers
+    claims.update(claims_for(client))
+    claims["sub"] = "different-google-account"
+    assert (
+        client.post(
+            "/api/auth/google/login", json={"credential": "mock"}, headers=HEADERS
+        ).status_code
+        == 200
+    )
+
+
+def test_google_flow_limits_invalid_tokens_before_verification(google_client, monkeypatch):
+    from app.modules.auth.rate_limit import throttle
+
+    client = google_client
+    claims = claims_for(client)
+    for _ in range(10):
+        throttle("google-flow", claims["nonce"])
+
+    def must_not_call(*args):
+        raise AssertionError("Token verifier should not be called after flow quota is exhausted")
+
+    monkeypatch.setattr(google, "verify_token", must_not_call)
+    assert (
+        client.post(
+            "/api/auth/google/login", json={"credential": "mock"}, headers=HEADERS
+        ).status_code
+        == 429
+    )

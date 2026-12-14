@@ -1,11 +1,9 @@
-"""Database-backed sessions; local-process login throttling."""
+"""Local authentication and database-backed sessions."""
 
 import hashlib
 import hmac
 import secrets
-import threading
 import time
-from collections import deque
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -15,13 +13,11 @@ from sqlalchemy.exc import IntegrityError
 from app.core.config import get_settings
 from app.db.session import session_factory
 from app.modules.auth.models import AuthSession, User
+from app.modules.auth.rate_limit import throttle
 
 router = APIRouter(prefix="/api/auth")
 COOKIE = "thesis_session"
 TTL = 8 * 3600
-
-attempts: deque[float] = deque()
-lock = threading.Lock()
 
 
 def password_hash(password: str, salt: str | None = None) -> str:
@@ -75,7 +71,7 @@ class Login(BaseModel):
 
 @router.post("/login", dependencies=[Depends(csrf)])
 def login(body: Login, request: Request, response: Response):
-    throttle()
+    throttle("login", body.username)
     now = time.time()
     with session_factory().begin() as session:
         user = session.scalar(select(User).where(User.username == body.username))
@@ -85,16 +81,6 @@ def login(body: Login, request: Request, response: Response):
         token = create_session(session, user, request, now)
     set_session_cookie(response, token)
     return {"username": body.username}
-
-
-def throttle():
-    now = time.time()
-    with lock:
-        while attempts and attempts[0] < now - 60:
-            attempts.popleft()
-        if len(attempts) >= 10:
-            raise HTTPException(429, "Хэт олон оролдлого. Нэг минутын дараа оролдоно уу.")
-        attempts.append(now)
 
 
 def create_session(session, user, request, now):
@@ -136,7 +122,7 @@ class Register(BaseModel):
 
 @router.post("/register", dependencies=[Depends(csrf)], status_code=201)
 def register(body: Register, request: Request, response: Response):
-    throttle()
+    throttle("register", body.username)
     if body.username.startswith("google_"):
         raise HTTPException(422, "Өөр хэрэглэгчийн нэр сонгоно уу.")
     hashed = password_hash(body.password)

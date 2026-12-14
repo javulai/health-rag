@@ -4,14 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, func, select, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.orm import sessionmaker
-
 from app.core.config import Settings
 from app.modules.knowledge.models import Chunk, DocumentVersion, Source
 from app.modules.knowledge.service import SourceMetadata, activate, ingest
 from app.rag.retrieval import search
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
 
 pytestmark = pytest.mark.integration
 
@@ -148,7 +147,6 @@ def test_incomplete_version_cannot_activate(factory, settings, fake_embedder, tm
 def test_migration_matches_models(factory):
     from alembic.autogenerate import compare_metadata
     from alembic.migration import MigrationContext
-
     from app.modules.knowledge.models import Base
 
     with factory().bind.connect() as connection:
@@ -193,11 +191,10 @@ def test_metadata_reranks_candidates_and_zero_weight_restores_baseline(
 def test_chat_history_survives_new_connection_and_enforces_owner(factory, monkeypatch):
     from uuid import UUID, uuid4
 
+    from app.modules.auth.models import User
+    from app.modules.chat import service as history
     from fastapi import HTTPException
     from sqlalchemy import delete
-
-    from app.modules.auth import history
-    from app.modules.auth.models import User
 
     name = f"test-{uuid4()}"
     other = f"other-{uuid4()}"

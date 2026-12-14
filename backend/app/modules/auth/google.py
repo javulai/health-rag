@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.config import get_settings
 from app.modules.auth import local
 from app.modules.auth.models import User
+from app.modules.auth.rate_limit import throttle
 
 router = APIRouter(prefix="/api/auth/google")
 NONCE_COOKIE = "thesis_google_nonce"
@@ -59,10 +60,10 @@ def login(body: Credential, request: Request, response: Response):
     audience = get_settings().google_client_id
     if not audience:
         raise HTTPException(503, "Google нэвтрэлт тохируулагдаагүй байна.")
-    local.throttle()
     nonce = request.cookies.get(NONCE_COOKIE, "")
     if not nonce:
         raise HTTPException(401, "Нэвтрэх хуудсыг шинэчилж дахин оролдоно уу.")
+    throttle("google-flow", nonce)
     try:
         claims = verify_token(body.credential, audience)
     except ValueError:
@@ -77,6 +78,7 @@ def login(body: Credential, request: Request, response: Response):
         or claims.get("email_verified") is not True
     ):
         raise HTTPException(401, "Google нэвтрэлтийн мэдээлэл тохирохгүй байна.")
+    throttle("google-account", claims["sub"])
     # Never link by email or display name: only Google's stable subject identifies the account.
     try:
         with local.session_factory().begin() as session:

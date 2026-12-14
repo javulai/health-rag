@@ -4,8 +4,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.chat import router as chat_router
+from app.api.conversations import router as history_router
 from app.db.session import get_engine
-from app.modules.auth.history import router as history_router
 from app.modules.auth.google import router as google_router
 from app.modules.auth.local import router as auth_router
 

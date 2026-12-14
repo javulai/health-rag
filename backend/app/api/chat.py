@@ -9,13 +9,15 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import get_settings
 from app.db.session import session_factory
-from app.modules.auth.history import previous, save_turn
 from app.modules.auth.local import csrf, current_user
+from app.modules.chat.service import previous, save_turn
 from app.rag.embeddings import E5Embedder
 from app.rag.generation import generate
 from app.rag.retrieval import search
 
 router = APIRouter(prefix="/api")
+# Single-process admission control: bounds CPU/model/API usage, not a request queue.
+# Keep one slot until idempotency and ownership are coordinated across workers.
 gate = threading.BoundedSemaphore(1)
 
 
@@ -43,7 +45,11 @@ def chat(body: Question, response: Response, username: str = Depends(current_use
     if not settings.openai_api_key.get_secret_value():
         raise HTTPException(503, "OpenAI API түлхүүр тохируулаагүй байна.")
     if not gate.acquire(blocking=False):
-        raise HTTPException(429, "Өмнөх хүсэлт боловсруулагдаж байна. Түр хүлээгээд оролдоно уу.")
+        raise HTTPException(
+            429,
+            "Сервер өөр чат боловсруулж байна. Түр хүлээгээд дахин оролдоно уу.",
+            headers={"Retry-After": "2"},
+        )
     try:
         cached = previous(username, body.conversation_id, body.request_id, body.question)
         if cached:
